@@ -4,8 +4,36 @@
 Usage: publish.py <source-checkout> <repo-branch-checkout>
 Starter pack entries are mandatory; custom entries are included only if built.
 """
-import json, re, shutil, sys
+import hashlib, json, re, shutil, struct, sys
 from pathlib import Path
+
+
+def signing_fingerprint(apk_path):
+    """SHA-256 (lowercase hex) of the first signer cert in the APK Signing Block."""
+    data = Path(apk_path).read_bytes()
+    eocd = data.rfind(b"PK\x05\x06")
+    cd_off = struct.unpack_from("<I", data, eocd + 16)[0]
+    if data[cd_off - 16:cd_off] != b"APK Sig Block 42":
+        return None
+    size = struct.unpack_from("<Q", data, cd_off - 24)[0]
+    pos, end = cd_off - (size + 8) + 8, cd_off - 24
+
+    def lp(buf, off):
+        ln = struct.unpack_from("<I", buf, off)[0]
+        return buf[off + 4:off + 4 + ln], off + 4 + ln
+
+    while pos < end:
+        ln = struct.unpack_from("<Q", data, pos)[0]
+        block_id = struct.unpack_from("<I", data, pos + 8)[0]
+        if block_id in (0x7109871A, 0xF05368C0, 0x1B93AD61):  # v2 / v3 / v3.1
+            signer, _ = lp(data[pos + 12:pos + 8 + ln], 0)
+            signed, _ = lp(signer, 0)
+            _, off = lp(signed, 0)  # digests
+            certs, _ = lp(signed, off)
+            cert, _ = lp(certs, 0)
+            return hashlib.sha256(cert).hexdigest()
+        pos += 8 + ln
+    return None
 
 src, out = Path(sys.argv[1]), Path(sys.argv[2])
 STARTER = {"anikoto", "animepahe", "anizone", "animeonsen", "kotokai"}
@@ -63,9 +91,20 @@ if missing:
 entries.sort(key=lambda e: e["pkg"])
 (out / "index.min.json").write_text(
     json.dumps(entries, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+# Zangetsu/Aniyomi parses repo.json as {"meta": {...}} with a non-null
+# signingKeyFingerprint (ExtensionRepoMetaDto); a flat shape fails with
+# "Invalid repo URL". Fingerprint is read from a built APK's signing cert.
+# NOTE: without signing secrets the CI debug key is ephemeral, so this
+# fingerprint changes every run until the owner adds signing secrets.
+fingerprint = signing_fingerprint(apk_dir / entries[0]["apk"])
+if not fingerprint:
+    sys.exit("could not read signing fingerprint from built APK")
 (out / "repo.json").write_text(json.dumps({
-    "name": "Zangetsu Extensions",
-    "website": "https://github.com/tabib4085-spec/zangetsu-anime-repo",
-    "signingKeyFingerprint": None,
+    "meta": {
+        "name": "Zangetsu Extensions",
+        "shortName": "Zangetsu",
+        "website": "https://github.com/tabib4085-spec/zangetsu-anime-repo",
+        "signingKeyFingerprint": fingerprint,
+    },
 }, indent=2), encoding="utf-8")
 print("published", [e["pkg"] + " v" + e["version"] for e in entries])
