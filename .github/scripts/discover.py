@@ -67,3 +67,5 @@ if __name__ == "__main__":
     main()
 
 # retrigger: gradlew bootstrap fix in source repo
+
+# retrigger: ANV AnimiruOnly opt-in fix
