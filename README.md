@@ -34,3 +34,5 @@ Rebuild trigger: 2026-12-17 (ANV native playback fix 16.2).
 Rebuild trigger: 2026-12-17 (ANV Spotless import/template/blank-line fix).
 
 Rebuild trigger: 2026-12-17 (ANV plain-text description 16.3).
+
+Rebuild trigger: 2026-12-17 (ANV disguised HLS segment playback fix 16.4).
