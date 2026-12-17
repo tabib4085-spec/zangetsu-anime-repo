@@ -21,3 +21,6 @@ playback is Turnstile-gated.
 Signing: debug-signed until the owner adds `SIGNING_KEY`,
 `KEY_STORE_PASSWORD`, `ALIAS` and `KEY_PASSWORD` secrets in this repo's
 Settings > Secrets and variables > Actions.
+
+Build note: retriggered 2026-12-17 after adding the missing `common/` files
+(AndroidManifest.xml, proguard-rules.pro) to the source repo.
