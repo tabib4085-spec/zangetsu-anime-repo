@@ -28,3 +28,5 @@ Build note: retriggered 2026-12-17 after adding the missing `common/` files
 Last rebuild trigger: 2026-12-17 (ANV/MovieBox Spotless formatting fix).
 
 Rebuild trigger: 2026-12-17 (ANV/MovieBox Spotless continuation indentation fix).
+
+Rebuild trigger: 2026-12-17 (ANV AnimiruOnly opt-in fix).
