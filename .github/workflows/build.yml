@@ -1,123 +1,171 @@
+# Zangetsu Extensions: build our own extensions and publish the repo index.
+# Lives in the DISTRIBUTION repo (zangetsu-anime-repo) because that is
+# where Dost pastes it once and where the signing secrets live.
+# Source code stays in zangetsu-extensions; this workflow checks it out,
+# builds every module discover.py finds, and only publishes if every
+# module built green. Until the first green publish, the old index on
+# the repo branch stays live untouched.
+# Signing: if all four signing secrets exist, sign stable. If none
+# exist (Dost cannot install Termux yet), generate a CI debug keystore,
+# sign debug, log it loudly, and pin that cert's fingerprint for this
+# publish. Partial secrets fail, so a typo never silently goes debug.
 name: Build and publish Zangetsu Extensions
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
-  workflow_dispatch:
-  schedule:
-    - cron: "17 3 * * *"
+    paths:
+      - ".github/scripts/**"
+      - ".github/workflows/build.yml"
 
 permissions:
   contents: write
 
 concurrency:
-  group: publish
-  cancel-in-progress: true
+  group: publish-repo-branch
+  cancel-in-progress: false
 
 jobs:
-  build:
+  discover:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    outputs:
+      modules: ${{ steps.discover.outputs.modules }}
     steps:
-      - name: Checkout distribution repo (workflow + publish script)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v4
         with:
           path: dist
-
-      - name: Checkout extension source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v4
         with:
           repository: tabib4085-spec/zangetsu-extensions
-          ref: main
-          path: src
-
-      - name: Set up Java
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+          path: source
+      - id: discover
+        run: |
+          python3 dist/.github/scripts/discover.py source > modules.json
+          echo "modules=$(cat modules.json | jq -c .)" >> "$GITHUB_OUTPUT"
+          cat modules.json
+      - uses: actions/upload-artifact@v4
         with:
-          java-version: 25
+          name: modules
+          path: modules.json
+
+  build:
+    needs: discover
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.discover.outputs.modules) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tabib4085-spec/zangetsu-extensions
+          path: source
+      - uses: actions/setup-java@v4
+        with:
           distribution: temurin
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+          java-version: "25"
+      - uses: android-actions/setup-android@v3
+      - name: Build ${{ matrix.module.displayName }}
+        working-directory: source
+        env:
+          GRADLE_OPTS: "-Djava.net.preferIPv4Stack=true"
+        run: ./gradlew ${{ matrix.module.task }} --stacktrace
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          apk=$(find source/${{ matrix.module.moduleDir }}/build -name "*.apk" | head -1)
+          test -n "$apk"
+          cp "$apk" "out/${{ matrix.module.apk }}"
+      - uses: actions/upload-artifact@v4
         with:
-          gradle-version: "9.7.1"
+          name: apk-${{ matrix.module.pkg }}
+          path: out/
 
-      - name: Prepare signing key (optional; debug signing without it)
+  publish:
+    needs: [discover, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: apk-*
+          path: apks
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: modules
+          path: .
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: android-actions/setup-android@v3
+      - name: Sign every APK (stable if secrets exist, else debug)
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$SIGNING_KEY" ]; then
-            echo "$SIGNING_KEY" | base64 -d > src/signingkey.jks
-            chmod 600 src/signingkey.jks
-            echo "release signing key present"
+          present=0
+          for v in "$SIGNING_KEY" "$ALIAS" "$KEY_STORE_PASSWORD" "$KEY_PASSWORD"; do
+            [ -n "$v" ] && present=$((present + 1))
+          done
+          if [ "$present" -eq 4 ]; then
+            MODE=stable
+            echo "Signing mode: STABLE (all four secrets present)"
+            echo "$SIGNING_KEY" | base64 -d > signing.jks
+            KS_ALIAS="$ALIAS"
+            KS_PASS="$KEY_STORE_PASSWORD"
+            KEY_PASS="$KEY_PASSWORD"
+          elif [ "$present" -eq 0 ]; then
+            MODE=debug
+            echo "::warning::Signing mode: DEBUG. No signing secrets set; generating a CI debug keystore for this test publish. Updates may require reinstall until the stable key is added."
+            keytool -genkeypair -keystore signing.jks \
+              -alias androiddebugkey -storepass android -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            KS_ALIAS=androiddebugkey
+            KS_PASS=android
+            KEY_PASS=android
           else
-            echo "no SIGNING_KEY secret; extensions will be debug-signed"
+            echo "Only $present of 4 signing secrets are set; refusing to guess. Set all four for stable, or none for debug."
+            exit 1
           fi
-
-      - name: Build starter pack (must pass)
-        working-directory: src
-        env:
-          ALIAS: ${{ secrets.ALIAS }}
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: >
-          gradle
-          :src:en:anikoto:assembleRelease
-          :src:en:animepahe:assembleRelease
-          :src:all:anizone:assembleRelease
-          :src:all:animeonsen:assembleRelease
-          :src:en:kotokai:assembleRelease
-          --stacktrace
-
-      - name: Build ANV (custom, optional)
-        id: anv
-        continue-on-error: true
-        working-directory: src
-        env:
-          ALIAS: ${{ secrets.ALIAS }}
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle :src:en:anv:assembleRelease --stacktrace
-
-      - name: Build MovieBox (custom, optional)
-        id: moviebox
-        continue-on-error: true
-        working-directory: src
-        env:
-          ALIAS: ${{ secrets.ALIAS }}
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle :src:en:moviebox:assembleRelease --stacktrace
-
-      - name: Report custom build outcomes
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)
+          for apk in apks/*.apk; do
+            "$APKSIGNER" sign --ks signing.jks --ks-key-alias "$KS_ALIAS" \
+              --ks-pass "pass:$KS_PASS" \
+              --key-pass "pass:$KEY_PASS" "$apk"
+          done
+          FP=$("$APKSIGNER" verify --print-certs "$(ls apks/*.apk | head -1)" \
+            | grep -i "SHA-256 digest" | head -1 | awk '{print $NF}')
+          test -n "$FP"
+          echo "FINGERPRINT=$FP" >> "$GITHUB_ENV"
+          echo "SIGNING_MODE=$MODE" >> "$GITHUB_ENV"
+          echo "Signed $(ls apks/*.apk | wc -l) APKs in $MODE mode, fingerprint $FP"
+          rm -f signing.jks
+      - name: Generate index, icons, repo.json
         run: |
-          echo "ANV build: ${{ steps.anv.outcome }}"
-          echo "MovieBox build: ${{ steps.moviebox.outcome }}"
-
-      - name: Checkout repo branch (create if missing)
-        run: |
-          git clone --depth 1 "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" repo-branch
-          cd repo-branch
-          if git ls-remote --exit-code --heads origin repo >/dev/null 2>&1; then
-            git fetch --depth 1 origin repo
-            git checkout -B repo FETCH_HEAD
-          else
-            git checkout --orphan repo
-            git rm -rf . >/dev/null 2>&1 || true
+          DEBUG_FLAG=""
+          if [ "$SIGNING_MODE" = "debug" ]; then
+            DEBUG_FLAG="--debug"
+            echo "::warning::Publishing DEBUG-signed test build; fingerprint pinned in repo.json for this publish only."
           fi
-
-      - name: Publish index and APKs
+          python3 dist/.github/scripts/publish.py \
+            --apks-dir apks --metadata modules.json \
+            --out publish-out --fingerprint "$FINGERPRINT" $DEBUG_FLAG
+      - name: Publish to repo branch (same link as always)
+        working-directory: publish-out
         run: |
-          pip install --quiet pillow
-          python3 dist/.github/scripts/publish.py src repo-branch
-          cd repo-branch
+          git init -b repo
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          if git diff --cached --quiet; then
-            echo "no changes to publish"
-          else
-            git commit -m "Publish Zangetsu Extensions index"
-            git push origin repo
-          fi
-          
+          git commit -m "publish: $(ls apk | wc -l) extensions"
+          git push --force \
+            "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" \
+            repo:repo
