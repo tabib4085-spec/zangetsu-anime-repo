@@ -26,3 +26,5 @@ Build note: retriggered 2026-12-17 after adding the missing `common/` files
 (AndroidManifest.xml, proguard-rules.pro) to the source repo.
 
 Last rebuild trigger: 2026-12-17 (ANV/MovieBox Spotless formatting fix).
+
+Rebuild trigger: 2026-12-17 (ANV/MovieBox Spotless continuation indentation fix).
