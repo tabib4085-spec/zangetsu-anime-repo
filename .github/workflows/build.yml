@@ -66,11 +66,14 @@ jobs:
           distribution: temurin
           java-version: "25"
       - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.7.1"
       - name: Build ${{ matrix.module.displayName }}
         working-directory: source
         env:
           GRADLE_OPTS: "-Djava.net.preferIPv4Stack=true"
-        run: ./gradlew ${{ matrix.module.task }} --stacktrace
+        run: gradle ${{ matrix.module.task }} --stacktrace
       - name: Collect APK
         run: |
           mkdir -p out
