@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Discover our extension modules in the source checkout.
 
+Retrigger note 2026-12-17: source modules fixed (icon densities,
+spotless gate off); this comment push reruns the publish workflow.
+
 A module is src/<lang>/<name>/build.gradle.kts with a yuzono { } block
 (the platform DSL our source repo already uses). We parse only the
 fields the index needs: name, versionCode, libVersion, lang, baseUrl,
