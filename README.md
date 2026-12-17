@@ -38,3 +38,5 @@ Rebuild trigger: 2026-12-17 (ANV plain-text description 16.3).
 Rebuild trigger: 2026-12-17 (ANV disguised HLS segment playback fix 16.4).
 
 Rebuild trigger: 2026-12-17 (ANV 16.4 formatting + MovieBox search token fix 16.2).
+
+Rebuild trigger: 2026-12-17 (ktlint spacing fix).
